@@ -1,0 +1,69 @@
+trigger:
+  branches:
+    include:
+    - main
+  paths:
+    exclude:
+    - README.md
+    - docs/*
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  dockerRegistryServiceConnection: 'ACR-Connection'
+  imageRepository: 'azure-aks-app'
+  containerRegistry: '$(ACR_NAME).azurecr.io'
+  dockerfilePath: '$(Build.SourcesDirectory)/Dockerfile'
+  tag: '$(Build.BuildId)'
+  aksResourceGroup: '$(AKS_RESOURCE_GROUP)'
+  aksClusterName: '$(AKS_CLUSTER_NAME)'
+
+stages:
+- stage: Build
+  displayName: 'Build and Push Docker Image'
+  jobs:
+  - job: Build
+    displayName: 'Build Job'
+    steps:
+    - task: Docker@2
+      displayName: 'Build and Push Image to ACR'
+      inputs:
+        command: buildAndPush
+        repository: $(imageRepository)
+        dockerfile: $(dockerfilePath)
+        containerRegistry: $(dockerRegistryServiceConnection)
+        tags: |
+          $(tag)
+          latest
+
+    - task: PublishPipelineArtifact@1
+      displayName: 'Publish K8s Manifests'
+      inputs:
+        targetPath: '$(Build.SourcesDirectory)/k8s'
+        artifact: 'manifests'
+
+- stage: Deploy
+  displayName: 'Deploy to AKS'
+  dependsOn: Build
+  jobs:
+  - deployment: DeployToAKS
+    displayName: 'Deploy to Azure Kubernetes Service'
+    environment: 'production'
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - task: DownloadPipelineArtifact@2
+            inputs:
+              artifactName: 'manifests'
+              downloadPath: '$(System.DefaultWorkingDirectory)/k8s'
+
+          - task: KubernetesManifest@0
+            displayName: 'Deploy to AKS'
+            inputs:
+              action: deploy
+              kubernetesServiceConnection: 'AKS-Connection'
+              manifests: |
+                $(System.DefaultWorkingDirectory)/k8s/deployment.yaml
+                $(System.DefaultWorkingDirectory)/k8s/service.yaml
